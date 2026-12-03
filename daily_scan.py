@@ -124,6 +124,60 @@ def collect(handles, now):
     return pool, ok
 
 
+def refresh_near(pool, now, days, min_views, limit=150):
+    """Video trong kho đã rơi khỏi 10 video mới nhất nhưng sắp chạm mức: lấy lượt xem mới qua tikwm (miễn phí)."""
+    cand = sorted([it for it in pool.values() if int(it.get("_seen") or 0) != now
+                   and int(it.get("createTime") or 0) >= now - days * 86400
+                   and min_views / 3 <= int(it.get("playCount") or 0) < min_views],
+                  key=lambda x: -int(x.get("playCount") or 0))[:limit]
+    for it in cand:
+        try:
+            r = requests.post("https://www.tikwm.com/api/", timeout=30,
+                              data={"url": f"https://www.tiktok.com/@{it['_handle']}/video/{it['id']}"}).json()
+            d = r.get("data") or {}
+            if r.get("code") == 0:
+                it["playCount"] = max(int(d.get("play_count") or 0), int(it.get("playCount") or 0))
+                it["diggCount"] = max(int(d.get("digg_count") or 0), int(it.get("diggCount") or 0))
+        except Exception:
+            pass
+        time.sleep(1.2)
+    return len(cand)
+
+
+def alert_new(pool, now, days, min_views):
+    """Báo Telegram video mới đạt mức view (mỗi video 1 lần). 23h–7h không gửi, để dành cho báo cáo sáng."""
+    first = not (ROOT / "results" / "alerted.json").exists()
+    alerted = load("results/alerted.json", {})
+    alerted = {k: v for k, v in alerted.items() if int(v) >= now - 10 * 86400}
+    hits = [it for it in pool.values() if int(it.get("playCount") or 0) >= min_views
+            and int(it.get("createTime") or 0) >= now - days * 86400 and it["id"] not in alerted]
+    if first:   # lần đầu: ghi nhớ video đã đạt mức, không gửi dồn một loạt
+        save_alerted({**alerted, **{it["id"]: now for it in hits}})
+        print(f"Lần đầu: ghi nhớ {len(hits)} video đã đạt mức, không gửi.")
+        return
+    hour = datetime.now(VN).hour
+    if hits and 7 <= hour < 23:
+        hits.sort(key=lambda x: (x["_handle"], -int(x.get("playCount") or 0)))
+        lines = [f"🔔 <b>{len(hits)} video mới đạt ≥ {fmt_num(min_views)} view</b> ({datetime.now(VN).strftime('%H:%M')})\n"]
+        for v in hits[:40]:
+            age_h = max(1, (now - int(v.get("createTime") or now)) // 3600)
+            age = f"{int(age_h)} giờ" if age_h < 48 else f"{int(age_h // 24)} ngày"
+            lines.append(f"• <b>@{esc(v['_handle'])}</b> 👁 {fmt_num(v.get('playCount'))} · {age} — "
+                         f"<a href=\"{v['webVideoUrl']}\">{esc((v.get('text') or 'Xem video')[:45])}</a>")
+        if len(hits) > 40:
+            lines.append(f"… và {len(hits) - 40} video nữa (xem trong app)")
+        send_chunks(lines)
+        for v in hits:
+            alerted[v["id"]] = now
+        print(f"Đã báo {len(hits)} video mới đạt mức.")
+    save_alerted(alerted)
+
+
+def save_alerted(alerted):
+    (ROOT / "results").mkdir(exist_ok=True)
+    (ROOT / "results" / "alerted.json").write_text(json.dumps(alerted), encoding="utf-8")
+
+
 def save_pool(pool, now):
     (ROOT / "results").mkdir(exist_ok=True)
     (ROOT / "results" / "pool.json").write_text(json.dumps({"run_at": now, "items": list(pool.values())}, ensure_ascii=False), encoding="utf-8")
@@ -145,14 +199,18 @@ def main():
     if not report and now - last_pool < bg_hours * 3600 - 15 * 60:
         print("Chưa tới giờ quét nền, chưa tới giờ báo cáo.")
         return
-    pool, ok = collect(handles, now)
-    save_pool(pool, now)
-    print(f"Quét nền: {ok}/{len(handles)} kênh, kho có {len(pool)} video 8 ngày.")
-    if not report:
-        return
-
     days = max(1, int(float(cfg.get("days") or 5)))
     min_views = int(float(cfg.get("min_views") or 0))
+    pool, ok = collect(handles, now)
+    print(f"Quét nền: {ok}/{len(handles)} kênh, kho có {len(pool)} video 8 ngày.")
+    if not report:
+        n = refresh_near(pool, now, days, min_views)
+        print(f"Cập nhật lượt xem {n} video sắp chạm mức.")
+        save_pool(pool, now)
+        if cfg.get("bg_alert", False) and min_views > 0:   # mặc định TẮT: chỉ báo Telegram lúc 7:30 sáng
+            alert_new(pool, now, days, min_views)
+        return
+    save_pool(pool, now)
     since = now - days * 86400
     prev = {}
     for it in (load("known.json", []) or []) + (load("results/latest.json", {}).get("items") or []) + list(pool.values()):
@@ -205,6 +263,9 @@ def main():
         "run_at": now, "days": days, "min_views": min_views, "handles": handles,
         "reported": [it["id"] for it in hits], "items": items,
     }, ensure_ascii=False), encoding="utf-8")
+    alerted = load("results/alerted.json", {})   # đã có trong báo cáo sáng → không báo lẻ lại
+    alerted.update({it["id"]: now for it in hits})
+    save_alerted({k: v for k, v in alerted.items() if int(v) >= now - 10 * 86400})
     print(f"Báo cáo: {len(items)} video, {len(hits)} video đạt mức, {len(chans)} kênh.")
 
 
