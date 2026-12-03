@@ -97,18 +97,28 @@ def due(cfg, now):
 
 def collect(handles, now):
     """Đọc trang nhúng của mọi kênh (10 video mới nhất/kênh, miễn phí) và gom vào kho 8 ngày.
-    Chạy 3 tiếng/lần nên kênh đăng nhiều cũng không bị sót video."""
+    Chạy mỗi giờ nên kênh đăng nhiều cũng không bị sót video."""
     pool = {str(it["id"]): it for it in (load("results/pool.json", {}).get("items") or [])
             if int(it.get("createTime") or 0) >= now - 8 * 86400 and it.get("_handle") in handles}
+    from concurrent.futures import ThreadPoolExecutor
+
+    def get(h):   # 4 kênh cùng lúc; lỗi tạm thời thì thử lại 1 lần
+        for attempt in (0, 1):
+            try:
+                return fetch_embed(h)
+            except Exception as e:
+                err = e
+                time.sleep(3)
+        return err
+    with ThreadPoolExecutor(4) as ex:
+        got = dict(zip(handles, ex.map(get, handles)))
     ok = 0
     for h in handles:
-        try:
-            u, vl = fetch_embed(h)
-            ok += 1
-        except Exception as e:
-            print("Lỗi", h, e)
-            time.sleep(3)
+        if isinstance(got[h], Exception):
+            print("Lỗi", h, got[h])
             continue
+        u, vl = got[h]
+        ok += 1
         for v in vl:
             vid = str(v.get("id") or "")
             if not vid.isdigit() or v.get("privateItem") or (int(vid) >> 32) < now - 8 * 86400:
@@ -120,7 +130,6 @@ def collect(handles, now):
                          "webVideoUrl": f"https://www.tiktok.com/@{h}/video/{vid}",
                          "authorMeta": {"name": h, "nickName": u.get("nickname")},
                          "videoMeta": {"coverUrl": v.get("coverUrl") or v.get("originCoverUrl")}}
-        time.sleep(1.5)   # đi chậm từng kênh như người xem, không dồn dập
     return pool, ok
 
 
@@ -194,7 +203,7 @@ def main():
         print("Chưa có đối thủ nào (competitors.json trống).")
         return
     report = os.environ.get("FORCE") == "1" or due(cfg, now)
-    bg_hours = max(1, int(float(cfg.get("bg_hours") or 3)))
+    bg_hours = max(1, int(float(cfg.get("bg_hours") or 1)))
     last_pool = int(load("results/pool.json", {}).get("run_at") or 0)
     if not report and now - last_pool < bg_hours * 3600 - 15 * 60:
         print("Chưa tới giờ quét nền, chưa tới giờ báo cáo.")
@@ -204,8 +213,9 @@ def main():
     pool, ok = collect(handles, now)
     print(f"Quét nền: {ok}/{len(handles)} kênh, kho có {len(pool)} video 8 ngày.")
     if not report:
-        n = refresh_near(pool, now, days, min_views)
-        print(f"Cập nhật lượt xem {n} video sắp chạm mức.")
+        if datetime.now(VN).hour % 3 == 0:   # 3 tiếng/lần: cập nhật view video cũ sắp chạm mức (tiết kiệm phút chạy GitHub)
+            n = refresh_near(pool, now, days, min_views, limit=100)
+            print(f"Cập nhật lượt xem {n} video sắp chạm mức.")
         save_pool(pool, now)
         if cfg.get("bg_alert", False) and min_views > 0:   # mặc định TẮT: chỉ báo Telegram lúc 7:30 sáng
             alert_new(pool, now, days, min_views)

@@ -1,8 +1,8 @@
-name: Quet doi thu (nen 3 tieng + bao cao sang)
+name: Quet doi thu (moi gio + bao cao sang)
 
 on:
   schedule:
-    # Chạy mỗi giờ (phút 41); script tự quyết: 3 tiếng/lần quét nền (gom video, không gửi tin),
+    # Chạy mỗi giờ (phút 41): quét nền gom video + báo Telegram video mới đạt mức (7h-23h),
     # tới giờ trong config.json thì gửi báo cáo Telegram.
     - cron: "41 * * * *"
     # 00:12 UTC = 7:12 sáng giờ Việt Nam: chạy sẵn cho báo cáo 7:30 (GitHub hay chạy trễ vài phút tới vài chục phút)
@@ -28,7 +28,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
