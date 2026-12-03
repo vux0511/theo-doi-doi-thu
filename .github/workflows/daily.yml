@@ -5,6 +5,8 @@ on:
     # Chạy mỗi giờ (phút 41); script tự quyết: 3 tiếng/lần quét nền (gom video, không gửi tin),
     # tới giờ trong config.json thì gửi báo cáo Telegram.
     - cron: "41 * * * *"
+    # 00:12 UTC = 7:12 sáng giờ Việt Nam: chạy sẵn cho báo cáo 7:30 (GitHub hay chạy trễ vài phút tới vài chục phút)
+    - cron: "12 0 * * *"
   workflow_dispatch:      # bấm chạy bằng tay
     inputs:
       force:
