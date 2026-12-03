@@ -1,0 +1,48 @@
+name: Quet doi thu moi sang
+
+on:
+  schedule:
+    # Chạy mỗi giờ (phút 41); script tự xem đã tới giờ quét trong config.json chưa, hôm nay quét rồi thì bỏ qua.
+    - cron: "41 * * * *"
+  workflow_dispatch:      # bấm chạy bằng tay
+    inputs:
+      force:
+        description: "Quét ngay, bỏ qua giờ hẹn"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write         # để lưu results/latest.json lại vào repo
+
+concurrency:
+  group: daily-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet apify-client requests
+      - name: Quet va gui Telegram
+        env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PYTHONUTF8: "1"
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force && '1' || '0' }}
+        run: python daily_scan.py
+      - name: Luu ket qua cho app tren may tinh
+        run: |
+          git config user.name "daily-scan-bot"
+          git config user.email "actions@users.noreply.github.com"
+          [ -f results/latest.json ] || exit 0
+          git add results/latest.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Ket qua quet $(date -u +%Y-%m-%d)"
+          git pull --rebase   # app trên máy tính có thể vừa cập nhật danh sách đối thủ
+          git push
