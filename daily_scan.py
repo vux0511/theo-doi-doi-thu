@@ -2,11 +2,11 @@
 """Quét đối thủ mỗi sáng trên máy chủ GitHub (chạy cả khi máy tính tắt).
 
 - Đọc danh sách đối thủ (competitors.json) và cài đặt (config.json) do app trên máy tính đồng bộ lên.
-- Dùng Apify lấy video đăng trong N ngày của từng kênh.
+- Đọc khung nhúng kênh chính thức của TikTok (miễn phí) lấy video đăng trong N ngày của từng kênh.
 - Gửi báo cáo Telegram: video đạt mức view, theo từng kênh.
 - Lưu kết quả vào results/latest.json để app trên máy tính tải về khi mở (không quét lại, không tốn thêm).
 
-Khoá lấy từ GitHub Secrets: APIFY_TOKEN, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID.
+Khoá lấy từ GitHub Secrets: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (không cần Apify).
 """
 import json
 import os
@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
-from apify_client import ApifyClient
+import re
 
 ROOT = Path(__file__).resolve().parent
 VN = timezone(timedelta(hours=7))
@@ -63,6 +63,18 @@ def send_chunks(lines):
         tg_send(chunk)
 
 
+def fetch_embed(h):
+    r = requests.get(f"https://www.tiktok.com/embed/@{h}", timeout=30, headers={"Accept-Language": "vi-VN,vi;q=0.9"})
+    m = re.search(r'<script id="__FRONTITY_CONNECT_STATE__"[^>]*>(.*?)</script>', r.text, re.S)
+    if not m:
+        raise RuntimeError(f"HTTP {r.status_code}, không có dữ liệu")
+    data = (json.loads(m.group(1)).get("source") or {}).get("data") or {}
+    d = next((v for k, v in data.items() if k.lower().startswith("/embed/@")), None) or {}
+    if d.get("isError") or not d.get("userInfo"):
+        raise RuntimeError("kênh riêng tư/khoá/sai tên")
+    return d["userInfo"], d.get("videoList") or []
+
+
 def trim(it):
     out = {k: it.get(k) for k in KEEP}
     a, vm = it.get("authorMeta") or {}, it.get("videoMeta") or {}
@@ -99,21 +111,50 @@ def main():
     if not handles:
         print("Chưa có đối thủ nào (competitors.json trống).")
         return
-    client = ApifyClient(os.environ["APIFY_TOKEN"])
-    run = client.actor("clockworks/tiktok-scraper").call(run_input={
-        "profiles": handles, "profileScrapeSections": ["videos"], "profileSorting": "latest",
-        "oldestPostDateUnified": f"{days} days", "resultsPerPage": cap,
-        "shouldDownloadVideos": False, "shouldDownloadCovers": False,
-        "shouldDownloadSubtitles": False, "shouldDownloadSlideshowImages": False,
-    }, logger=None)
-    ds = getattr(run, "default_dataset_id", None) or run["defaultDatasetId"]
-    items = [trim(it) for it in client.dataset(ds).iterate_items() if it.get("id")]
-    tracked = set(handles)
-    for it in items:
-        h = (it["authorMeta"].get("name") or "").lower()
-        it["_handle"] = h if h in tracked else (handles[0] if len(handles) == 1 else h)
-
     since = now - days * 86400
+    prev = {}
+    for it in (load("known.json", []) or []) + (load("results/latest.json", {}).get("items") or []):
+        vid = str(it.get("id"))
+        if int(it.get("createTime") or 0) >= since and it.get("_handle") in handles:
+            if int(it.get("playCount") or 0) >= int((prev.get(vid) or {}).get("playCount") or 0):
+                prev[vid] = {**(prev.get(vid) or {}), **it, "id": vid}
+    items, seen = [], set()
+    for h in handles:   # khung nhúng kênh chính thức của TikTok: ~10 video mới nhất, có lượt xem (miễn phí)
+        try:
+            u, vl = fetch_embed(h)
+        except Exception as e:
+            print("Lỗi", h, e)
+            vl = []
+        for v in vl:
+            vid = str(v.get("id") or "")
+            if not vid.isdigit() or v.get("privateItem") or (int(vid) >> 32) < since:
+                continue
+            old = prev.get(vid) or {}
+            items.append({**old, "id": vid, "text": v.get("desc") or old.get("text") or "", "createTime": int(vid) >> 32,
+                          "playCount": max(int(v.get("playCount") or 0), int(old.get("playCount") or 0)),
+                          "webVideoUrl": f"https://www.tiktok.com/@{h}/video/{vid}", "_handle": h,
+                          "authorMeta": {"name": h, "nickName": u.get("nickname") if vl else None},
+                          "videoMeta": {"coverUrl": v.get("coverUrl") or v.get("originCoverUrl")}})
+            seen.add(vid)
+        time.sleep(1)
+    for vid, old in prev.items():   # video cũ hơn 10 video mới nhất: lấy lượt xem mới qua tikwm (miễn phí)
+        if vid in seen:
+            continue
+        it = dict(old)
+        if int(it.get("playCount") or 0) < min_views / 3:   # còn quá xa mức báo: giữ số cũ, đỡ chờ
+            items.append(it)
+            continue
+        try:
+            r = requests.post("https://www.tikwm.com/api/", timeout=30,
+                              data={"url": f"https://www.tiktok.com/@{old['_handle']}/video/{vid}"}).json()
+            d = r.get("data") or {}
+            if r.get("code") == 0:
+                it["playCount"] = max(int(d.get("play_count") or 0), int(it.get("playCount") or 0))
+                it["diggCount"] = int(d.get("digg_count") or it.get("diggCount") or 0)
+        except Exception:
+            pass
+        items.append(it)
+        time.sleep(1.2)
     hits = sorted([it for it in items if int(it.get("playCount") or 0) >= min_views and int(it.get("createTime") or 0) >= since],
                   key=lambda x: (x["_handle"], -int(x.get("playCount") or 0)))
     chans = sorted({it["_handle"] for it in hits})
