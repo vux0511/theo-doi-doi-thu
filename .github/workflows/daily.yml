@@ -10,6 +10,10 @@ on:
         description: "Quét ngay, bỏ qua giờ hẹn"
         type: boolean
         default: true
+      only:
+        description: "Chỉ quét các kênh này (cách nhau dấu phẩy), để trống = tất cả"
+        type: string
+        default: ""
 
 permissions:
   contents: write         # để lưu results/latest.json lại vào repo
@@ -35,6 +39,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           PYTHONUTF8: "1"
           FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force && '1' || '0' }}
+          ONLY: ${{ inputs.only }}
         run: python daily_scan.py
       - name: Luu ket qua cho app tren may tinh
         run: |

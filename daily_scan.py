@@ -85,6 +85,9 @@ def due(cfg, now):
 
 def main():
     handles = [h for h in load("competitors.json", []) if h]
+    only = [h.strip().lstrip("@").lower() for h in (os.environ.get("ONLY") or "").split(",") if h.strip()]
+    if only:   # chạy thử vài kênh (đỡ tốn)
+        handles = only
     cfg = load("config.json", {})
     if os.environ.get("FORCE") != "1" and not due(cfg, time.time()):
         print("Chưa tới giờ quét hoặc hôm nay đã quét rồi.")
