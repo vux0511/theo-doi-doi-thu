@@ -95,67 +95,92 @@ def due(cfg, now):
     return at <= now < at + 12 * 3600 and last < at
 
 
+def collect(handles, now):
+    """Đọc trang nhúng của mọi kênh (10 video mới nhất/kênh, miễn phí) và gom vào kho 8 ngày.
+    Chạy 3 tiếng/lần nên kênh đăng nhiều cũng không bị sót video."""
+    pool = {str(it["id"]): it for it in (load("results/pool.json", {}).get("items") or [])
+            if int(it.get("createTime") or 0) >= now - 8 * 86400 and it.get("_handle") in handles}
+    ok = 0
+    for h in handles:
+        try:
+            u, vl = fetch_embed(h)
+            ok += 1
+        except Exception as e:
+            print("Lỗi", h, e)
+            time.sleep(3)
+            continue
+        for v in vl:
+            vid = str(v.get("id") or "")
+            if not vid.isdigit() or v.get("privateItem") or (int(vid) >> 32) < now - 8 * 86400:
+                continue
+            old = pool.get(vid) or {}
+            pool[vid] = {**old, "id": vid, "_handle": h, "_seen": now, "text": v.get("desc") or old.get("text") or "",
+                         "createTime": int(vid) >> 32,
+                         "playCount": max(int(v.get("playCount") or 0), int(old.get("playCount") or 0)),
+                         "webVideoUrl": f"https://www.tiktok.com/@{h}/video/{vid}",
+                         "authorMeta": {"name": h, "nickName": u.get("nickname")},
+                         "videoMeta": {"coverUrl": v.get("coverUrl") or v.get("originCoverUrl")}}
+        time.sleep(1.5)   # đi chậm từng kênh như người xem, không dồn dập
+    return pool, ok
+
+
+def save_pool(pool, now):
+    (ROOT / "results").mkdir(exist_ok=True)
+    (ROOT / "results" / "pool.json").write_text(json.dumps({"run_at": now, "items": list(pool.values())}, ensure_ascii=False), encoding="utf-8")
+
+
 def main():
     handles = [h for h in load("competitors.json", []) if h]
     only = [h.strip().lstrip("@").lower() for h in (os.environ.get("ONLY") or "").split(",") if h.strip()]
-    if only:   # chạy thử vài kênh (đỡ tốn)
+    if only:   # chạy thử vài kênh
         handles = only
     cfg = load("config.json", {})
-    if os.environ.get("FORCE") != "1" and not due(cfg, time.time()):
-        print("Chưa tới giờ quét hoặc hôm nay đã quét rồi.")
-        return
-    days = max(1, int(float(cfg.get("days") or 5)))
-    min_views = int(float(cfg.get("min_views") or 0))
-    cap = max(10, min(200, int(float(cfg.get("max_per_profile") or 60))))
     now = int(time.time())
     if not handles:
         print("Chưa có đối thủ nào (competitors.json trống).")
         return
+    report = os.environ.get("FORCE") == "1" or due(cfg, now)
+    bg_hours = max(1, int(float(cfg.get("bg_hours") or 3)))
+    last_pool = int(load("results/pool.json", {}).get("run_at") or 0)
+    if not report and now - last_pool < bg_hours * 3600 - 15 * 60:
+        print("Chưa tới giờ quét nền, chưa tới giờ báo cáo.")
+        return
+    pool, ok = collect(handles, now)
+    save_pool(pool, now)
+    print(f"Quét nền: {ok}/{len(handles)} kênh, kho có {len(pool)} video 8 ngày.")
+    if not report:
+        return
+
+    days = max(1, int(float(cfg.get("days") or 5)))
+    min_views = int(float(cfg.get("min_views") or 0))
     since = now - days * 86400
     prev = {}
-    for it in (load("known.json", []) or []) + (load("results/latest.json", {}).get("items") or []):
+    for it in (load("known.json", []) or []) + (load("results/latest.json", {}).get("items") or []) + list(pool.values()):
         vid = str(it.get("id"))
         if int(it.get("createTime") or 0) >= since and it.get("_handle") in handles:
-            if int(it.get("playCount") or 0) >= int((prev.get(vid) or {}).get("playCount") or 0):
-                prev[vid] = {**(prev.get(vid) or {}), **it, "id": vid}
-    items, seen = [], set()
-    for h in handles:   # khung nhúng kênh chính thức của TikTok: ~10 video mới nhất, có lượt xem (miễn phí)
-        try:
-            u, vl = fetch_embed(h)
-        except Exception as e:
-            print("Lỗi", h, e)
-            vl = []
-        for v in vl:
-            vid = str(v.get("id") or "")
-            if not vid.isdigit() or v.get("privateItem") or (int(vid) >> 32) < since:
-                continue
-            old = prev.get(vid) or {}
-            items.append({**old, "id": vid, "text": v.get("desc") or old.get("text") or "", "createTime": int(vid) >> 32,
-                          "playCount": max(int(v.get("playCount") or 0), int(old.get("playCount") or 0)),
-                          "webVideoUrl": f"https://www.tiktok.com/@{h}/video/{vid}", "_handle": h,
-                          "authorMeta": {"name": h, "nickName": u.get("nickname") if vl else None},
-                          "videoMeta": {"coverUrl": v.get("coverUrl") or v.get("originCoverUrl")}})
-            seen.add(vid)
-        time.sleep(1)
-    for vid, old in prev.items():   # video cũ hơn 10 video mới nhất: lấy lượt xem mới qua tikwm (miễn phí)
-        if vid in seen:
-            continue
-        it = dict(old)
-        if int(it.get("playCount") or 0) < min_views / 3:   # còn quá xa mức báo: giữ số cũ, đỡ chờ
+            o = prev.get(vid) or {}
+            prev[vid] = {**o, **{k: v for k, v in it.items() if v not in (None, "", 0)}, "id": vid,
+                         "playCount": max(int(it.get("playCount") or 0), int(o.get("playCount") or 0)),
+                         "diggCount": max(int(it.get("diggCount") or 0), int(o.get("diggCount") or 0))}
+    fresh_ids = {vid for vid, it in pool.items() if int(it.get("_seen") or 0) == now}
+    items = []
+    for vid, it in prev.items():   # video không có trong lần đọc vừa rồi: lấy lượt xem mới qua tikwm (miễn phí)
+        it = dict(it)
+        if vid in fresh_ids or int(it.get("playCount") or 0) < min_views / 3:   # vừa đọc xong / còn quá xa mức báo
             items.append(it)
             continue
         try:
             r = requests.post("https://www.tikwm.com/api/", timeout=30,
-                              data={"url": f"https://www.tiktok.com/@{old['_handle']}/video/{vid}"}).json()
+                              data={"url": f"https://www.tiktok.com/@{it['_handle']}/video/{vid}"}).json()
             d = r.get("data") or {}
             if r.get("code") == 0:
                 it["playCount"] = max(int(d.get("play_count") or 0), int(it.get("playCount") or 0))
-                it["diggCount"] = int(d.get("digg_count") or it.get("diggCount") or 0)
+                it["diggCount"] = max(int(d.get("digg_count") or 0), int(it.get("diggCount") or 0))
         except Exception:
             pass
         items.append(it)
         time.sleep(1.2)
-    hits = sorted([it for it in items if int(it.get("playCount") or 0) >= min_views and int(it.get("createTime") or 0) >= since],
+    hits = sorted([it for it in items if int(it.get("playCount") or 0) >= min_views],
                   key=lambda x: (x["_handle"], -int(x.get("playCount") or 0)))
     chans = sorted({it["_handle"] for it in hits})
     lines = [f"☀️ <b>Báo cáo {datetime.now(VN).strftime('%H:%M %d/%m')}</b> (máy chủ GitHub): {len(hits)} video ≥ "
@@ -176,12 +201,11 @@ def main():
             lines.append(f"  … và {len(vs) - 8} video nữa (xem trong app)")
     send_chunks(lines)
 
-    (ROOT / "results").mkdir(exist_ok=True)
     (ROOT / "results" / "latest.json").write_text(json.dumps({
         "run_at": now, "days": days, "min_views": min_views, "handles": handles,
         "reported": [it["id"] for it in hits], "items": items,
     }, ensure_ascii=False), encoding="utf-8")
-    print(f"Xong: {len(items)} video, {len(hits)} video đạt mức, {len(chans)} kênh.")
+    print(f"Báo cáo: {len(items)} video, {len(hits)} video đạt mức, {len(chans)} kênh.")
 
 
 if __name__ == "__main__":

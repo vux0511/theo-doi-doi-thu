@@ -1,8 +1,9 @@
-name: Quet doi thu moi sang
+name: Quet doi thu (nen 3 tieng + bao cao sang)
 
 on:
   schedule:
-    # Chạy mỗi giờ (phút 41); script tự xem đã tới giờ quét trong config.json chưa, hôm nay quét rồi thì bỏ qua.
+    # Chạy mỗi giờ (phút 41); script tự quyết: 3 tiếng/lần quét nền (gom video, không gửi tin),
+    # tới giờ trong config.json thì gửi báo cáo Telegram.
     - cron: "41 * * * *"
   workflow_dispatch:      # bấm chạy bằng tay
     inputs:
@@ -45,9 +46,9 @@ jobs:
         run: |
           git config user.name "daily-scan-bot"
           git config user.email "actions@users.noreply.github.com"
-          [ -f results/latest.json ] || exit 0
-          git add results/latest.json
+          ls results/*.json >/dev/null 2>&1 || exit 0
+          git add results/*.json
           git diff --cached --quiet && exit 0
-          git commit -m "Ket qua quet $(date -u +%Y-%m-%d)"
+          git commit -m "Ket qua quet $(date -u +%Y-%m-%d_%H:%M)"
           git pull --rebase   # app trên máy tính có thể vừa cập nhật danh sách đối thủ
           git push
