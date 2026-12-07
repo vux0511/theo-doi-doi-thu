@@ -46,21 +46,33 @@ def tg_send(text):
     if not tok or not chat:
         print("Thiếu khoá Telegram, bỏ qua gửi tin.")
         return
-    r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=30, data={
-        "chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": "true"})
-    if not r.ok:
+    # mạng tới Telegram thỉnh thoảng bị ngắt giữa chừng: thử lại vài lần, không để cả lượt quét dừng vì 1 tin nhắn
+    for i, wait in enumerate((0, 5, 15, 40)):
+        time.sleep(wait)
+        try:
+            r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=30, data={
+                "chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": "true"})
+        except requests.RequestException as e:
+            print(f"Telegram: lỗi mạng lần {i + 1}: {e}")
+            continue
+        if r.ok:
+            return True
         print("Telegram lỗi", r.status_code, r.text[:200])
+        if r.status_code < 500 and r.status_code != 429:
+            return False
+    return False
 
 
 def send_chunks(lines):
-    chunk = ""
+    chunk, ok = "", True
     for ln in lines:
         if len(chunk) + len(ln) > 3800:
-            tg_send(chunk)
+            ok = tg_send(chunk) is not False and ok
             chunk = ""
         chunk += ln + "\n"
     if chunk:
-        tg_send(chunk)
+        ok = tg_send(chunk) is not False and ok
+    return ok
 
 
 def fetch_embed(h):
@@ -175,10 +187,12 @@ def alert_new(pool, now, days, min_views):
                          f"<a href=\"{v['webVideoUrl']}\">{esc((v.get('text') or 'Xem video')[:45])}</a>")
         if len(hits) > 40:
             lines.append(f"… và {len(hits) - 40} video nữa (xem trong app)")
-        send_chunks(lines)
-        for v in hits:
-            alerted[v["id"]] = now
-        print(f"Đã báo {len(hits)} video mới đạt mức.")
+        if send_chunks(lines):
+            for v in hits:
+                alerted[v["id"]] = now
+            print(f"Đã báo {len(hits)} video mới đạt mức.")
+        else:
+            print("Chưa gửi được Telegram, lần quét sau sẽ báo lại các video này.")
     save_alerted(alerted)
 
 

@@ -30,8 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install --quiet requests
@@ -52,5 +52,10 @@ jobs:
           git add results/*.json
           git diff --cached --quiet && exit 0
           git commit -m "Ket qua quet $(date -u +%Y-%m-%d_%H:%M)"
-          git pull --rebase   # app trên máy tính có thể vừa cập nhật danh sách đối thủ
-          git push
+          # app trên máy tính hoặc lượt quét khác có thể vừa đẩy lên: lấy về, file kết quả trùng thì giữ bản MỚI của lượt này
+          for i in 1 2 3 4; do
+            git pull --rebase -X theirs && git push && exit 0
+            git rebase --abort 2>/dev/null || true
+            sleep $((i * 10))
+          done
+          exit 1
